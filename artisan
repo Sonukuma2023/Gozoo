@@ -1,0 +1,42 @@
+#!/usr/bin/env php
+<?php
+
+use Illuminate\Foundation\Application;
+use Symfony\Component\Console\Input\ArgvInput;
+
+define('LARAVEL_START', microtime(true));
+
+if (
+    PHP_SAPI === 'cli'
+    && (! extension_loaded('pdo_mysql') || ! extension_loaded('curl'))
+    && ! getenv('ARTISAN_REEXEC')
+    && is_dir(__DIR__.DIRECTORY_SEPARATOR.'php.d')
+) {
+    $env = array_merge(getenv(), ['ARTISAN_REEXEC' => '1']);
+    if (! isset($env['PHP_INI_SCAN_DIR']) && is_dir(__DIR__.DIRECTORY_SEPARATOR.'php.d')) {
+        $env['PHP_INI_SCAN_DIR'] = __DIR__.DIRECTORY_SEPARATOR.'php.d';
+    }
+    $command = array_merge([PHP_BINARY], $_SERVER['argv']);
+    $process = proc_open($command, [STDIN, STDOUT, STDERR], $pipes, null, $env);
+    if (is_resource($process)) {
+        exit(proc_close($process));
+    }
+}
+
+if (! getenv('PHP_INI_SCAN_DIR') && is_dir(__DIR__.DIRECTORY_SEPARATOR.'php.d')) {
+    $scanDir = __DIR__.DIRECTORY_SEPARATOR.'php.d';
+    putenv("PHP_INI_SCAN_DIR={$scanDir}");
+    $_ENV['PHP_INI_SCAN_DIR'] = $scanDir;
+    $_SERVER['PHP_INI_SCAN_DIR'] = $scanDir;
+}
+
+// Register the Composer autoloader...
+require __DIR__.'/vendor/autoload.php';
+
+// Bootstrap Laravel and handle the command...
+/** @var Application $app */
+$app = require_once __DIR__.'/bootstrap/app.php';
+
+$status = $app->handleCommand(new ArgvInput);
+
+exit($status);
