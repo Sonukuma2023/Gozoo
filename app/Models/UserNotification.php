@@ -22,6 +22,8 @@ class UserNotification extends Model
     public const TYPE_BOOKING_ACCEPTED = 'booking_accepted';
     public const TYPE_BOOKING_REJECTED = 'booking_rejected';
     public const TYPE_RIDE_UPDATED = 'ride_updated';
+    public const TYPE_DIESEL_DRIVER_WELCOME = 'diesel_driver_welcome';
+    public const TYPE_DIESEL_DRIVER_ASSIGNED = 'diesel_driver_assigned';
 
     protected $fillable = [
         'user_id',

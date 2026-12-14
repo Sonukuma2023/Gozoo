@@ -3,15 +3,20 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Mail\DieselDriverAssignedMail;
+use App\Mail\DieselDriverCredentialsMail;
 use App\Models\DieselDistributor;
 use App\Models\DieselDriver;
 use App\Models\DieselOrder;
 use App\Models\DieselPayment;
 use App\Models\DieselVehicle;
 use App\Models\User;
+use App\Models\UserNotification;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 
 class DieselDistributorController extends Controller
@@ -22,7 +27,13 @@ class DieselDistributorController extends Controller
 
         $distributor = DieselDistributor::query()
             ->where('user_id', $user->id)
-            ->with(['documents', 'vehicles', 'drivers.vehicle'])
+            ->with([
+                'documents',
+                'vehicles',
+                'drivers.vehicle',
+                'drivers.latestGps',
+                'drivers.user:id,name,email,role',
+            ])
             ->latest()
             ->first();
 
@@ -201,6 +212,74 @@ class DieselDistributorController extends Controller
         ], 201);
     }
 
+    public function updateVehicle(Request $request, int $id): JsonResponse
+    {
+        $distributor = DieselDistributor::query()->where('user_id', $request->user()->id)->first();
+        if (! $distributor) {
+            return response()->json(['message' => 'Distributor profile not found.'], 404);
+        }
+
+        $vehicle = $distributor->vehicles()->find($id);
+        if (! $vehicle) {
+            return response()->json(['message' => 'Tanker vehicle not found for your distributorship.'], 404);
+        }
+
+        $validated = $request->validate([
+            'registration_number' => ['required', 'string', 'max:50'],
+            'vehicle_type' => ['required', 'string', 'max:80'],
+            'tanker_capacity_liters' => ['required', 'integer', 'min:100', 'max:100000'],
+            'pesc_approval_number' => ['nullable', 'string', 'max:100'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+
+        $vehicle->update([
+            'registration_number' => strtoupper(trim($validated['registration_number'])),
+            'vehicle_type' => trim($validated['vehicle_type']),
+            'tanker_capacity_liters' => (int) $validated['tanker_capacity_liters'],
+            'pesc_approval_number' => ! empty($validated['pesc_approval_number']) ? strtoupper(trim($validated['pesc_approval_number'])) : null,
+            'is_active' => $validated['is_active'] ?? $vehicle->is_active,
+        ]);
+
+        return response()->json([
+            'message' => 'Tanker vehicle updated.',
+            'vehicle' => $vehicle,
+        ]);
+    }
+
+    public function deleteVehicle(Request $request, int $id): JsonResponse
+    {
+        $distributor = DieselDistributor::query()->where('user_id', $request->user()->id)->first();
+        if (! $distributor) {
+            return response()->json(['message' => 'Distributor profile not found.'], 404);
+        }
+
+        $vehicle = $distributor->vehicles()->find($id);
+        if (! $vehicle) {
+            return response()->json(['message' => 'Tanker vehicle not found for your distributorship.'], 404);
+        }
+
+        $hasActiveOrder = DieselOrder::query()
+            ->where('assigned_vehicle_id', $vehicle->id)
+            ->whereIn('status', [
+                DieselOrder::STATUS_ORDER_ACCEPTED,
+                DieselOrder::STATUS_DRIVER_ASSIGNED,
+                DieselOrder::STATUS_OUT_FOR_DELIVERY,
+            ])
+            ->exists();
+
+        if ($hasActiveOrder) {
+            return response()->json([
+                'message' => 'Cannot delete a tanker vehicle assigned to an active delivery.',
+            ], 422);
+        }
+
+        $vehicle->delete();
+
+        return response()->json([
+            'message' => 'Tanker vehicle deleted.',
+        ]);
+    }
+
     public function storeDriver(Request $request): JsonResponse
     {
         $distributor = DieselDistributor::query()->where('user_id', $request->user()->id)->first();
@@ -211,33 +290,225 @@ class DieselDistributorController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:150'],
             'mobile_number' => ['required', 'string', 'max:30'],
-            'email' => ['nullable', 'email', 'max:180'],
+            'email' => ['required', 'email', 'max:180'],
+            'password' => ['nullable', 'string', 'min:6', 'max:100'],
             'license_number' => ['required', 'string', 'max:80'],
             'vehicle_id' => ['nullable', 'integer', 'exists:diesel_vehicles,id'],
             'profile_photo_url' => ['nullable', 'string', 'max:500'],
         ]);
 
-        $linkedUser = ! empty($validated['email'])
-            ? User::query()->where('email', strtolower(trim($validated['email'])))->first()
-            : null;
+        if (! empty($validated['vehicle_id']) && ! $distributor->vehicles()->where('id', $validated['vehicle_id'])->exists()) {
+            return response()->json(['message' => 'Selected tanker vehicle does not belong to your distributorship.'], 422);
+        }
 
-        $driver = $distributor->drivers()->create([
-            'user_id' => $linkedUser?->id,
+        $normalizedEmail = strtolower(trim($validated['email']));
+
+        [$driver, $driverUser] = DB::transaction(function () use (
+            $distributor,
+            $validated,
+            $normalizedEmail
+        ): array {
+            $driverUser = User::query()->where('email', $normalizedEmail)->first();
+
+            if (! $driverUser && ! empty($validated['password'])) {
+                $driverUser = User::create([
+                    'name' => trim($validated['name']),
+                    'email' => $normalizedEmail,
+                    'phone' => trim($validated['mobile_number']),
+                    'role' => User::ROLE_DRIVER,
+                    'is_active' => true,
+                    'password' => $validated['password'],
+                ]);
+            }
+
+            $driver = $distributor->drivers()->create([
+                'user_id' => $driverUser?->id,
+                'vehicle_id' => $validated['vehicle_id'] ?? null,
+                'name' => trim($validated['name']),
+                'mobile_number' => trim($validated['mobile_number']),
+                'email' => $normalizedEmail,
+                'license_number' => strtoupper(trim($validated['license_number'])),
+                'profile_photo_url' => $validated['profile_photo_url'] ?? null,
+                'is_active' => true,
+            ]);
+
+            return [$driver, $driverUser];
+        });
+
+        $driver->load(['vehicle', 'latestGps', 'user:id,name,email,role']);
+
+        if ($driverUser) {
+            UserNotification::create([
+                'user_id' => $driverUser->id,
+                'actor_id' => $request->user()->id,
+                'type' => UserNotification::TYPE_DIESEL_DRIVER_WELCOME,
+                'title' => "Welcome to {$distributor->company_name} Fleet",
+                'message' => "You have been added as a GOZOO diesel delivery driver by {$distributor->company_name}. Open the Diesel Driver Panel to view your assigned deliveries.",
+            ]);
+        }
+
+        $emailSent = false;
+        try {
+            Mail::to($normalizedEmail)->send(new DieselDriverCredentialsMail(
+                driver: $driver,
+                distributor: $distributor,
+            ));
+            $emailSent = true;
+        } catch (\Throwable $e) {
+            Log::warning('Failed to send diesel driver welcome email.', [
+                'driver_id' => $driver->id,
+                'email' => $normalizedEmail,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Delivery driver added and welcome email sent.',
+            'driver' => $driver,
+            'email_sent' => $emailSent,
+        ], 201);
+    }
+
+    public function updateDriver(Request $request, int $id): JsonResponse
+    {
+        $distributor = DieselDistributor::query()->where('user_id', $request->user()->id)->first();
+        if (! $distributor) {
+            return response()->json(['message' => 'Distributor profile not found.'], 404);
+        }
+
+        $driver = $distributor->drivers()->find($id);
+        if (! $driver) {
+            return response()->json(['message' => 'Driver not found for your distributorship.'], 404);
+        }
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:150'],
+            'mobile_number' => ['required', 'string', 'max:30'],
+            'email' => ['required', 'email', 'max:180'],
+            'license_number' => ['required', 'string', 'max:80'],
+            'vehicle_id' => ['nullable', 'integer', 'exists:diesel_vehicles,id'],
+            'profile_photo_url' => ['nullable', 'string', 'max:500'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+
+        if (! empty($validated['vehicle_id']) && ! $distributor->vehicles()->where('id', $validated['vehicle_id'])->exists()) {
+            return response()->json(['message' => 'Selected tanker vehicle does not belong to your distributorship.'], 422);
+        }
+
+        $normalizedEmail = strtolower(trim($validated['email']));
+        $linkedUser = User::query()->where('email', $normalizedEmail)->first();
+
+        $driver->update([
+            'user_id' => $linkedUser?->id ?? $driver->user_id,
             'vehicle_id' => $validated['vehicle_id'] ?? null,
             'name' => trim($validated['name']),
             'mobile_number' => trim($validated['mobile_number']),
-            'email' => ! empty($validated['email']) ? strtolower(trim($validated['email'])) : null,
+            'email' => $normalizedEmail,
             'license_number' => strtoupper(trim($validated['license_number'])),
-            'profile_photo_url' => $validated['profile_photo_url'] ?? null,
-            'is_active' => true,
+            'profile_photo_url' => $validated['profile_photo_url'] ?? $driver->profile_photo_url,
+            'is_active' => $validated['is_active'] ?? $driver->is_active,
         ]);
 
-        $driver->load('vehicle');
+        $driver->load(['vehicle', 'latestGps', 'user:id,name,email,role']);
 
         return response()->json([
-            'message' => 'Delivery driver added.',
+            'message' => 'Delivery driver updated.',
             'driver' => $driver,
-        ], 201);
+        ]);
+    }
+
+    public function deleteDriver(Request $request, int $id): JsonResponse
+    {
+        $distributor = DieselDistributor::query()->where('user_id', $request->user()->id)->first();
+        if (! $distributor) {
+            return response()->json(['message' => 'Distributor profile not found.'], 404);
+        }
+
+        $driver = $distributor->drivers()->find($id);
+        if (! $driver) {
+            return response()->json(['message' => 'Driver not found for your distributorship.'], 404);
+        }
+
+        $hasActiveOrder = DieselOrder::query()
+            ->where('assigned_driver_id', $driver->id)
+            ->whereIn('status', [
+                DieselOrder::STATUS_ORDER_ACCEPTED,
+                DieselOrder::STATUS_DRIVER_ASSIGNED,
+                DieselOrder::STATUS_OUT_FOR_DELIVERY,
+            ])
+            ->exists();
+
+        if ($hasActiveOrder) {
+            return response()->json([
+                'message' => 'Cannot delete a driver assigned to an active delivery.',
+            ], 422);
+        }
+
+        $driver->delete();
+
+        return response()->json([
+            'message' => 'Delivery driver deleted.',
+        ]);
+    }
+
+    public function liveTracking(Request $request): JsonResponse
+    {
+        $distributor = DieselDistributor::query()->where('user_id', $request->user()->id)->first();
+        if (! $distributor) {
+            return response()->json(['drivers' => []]);
+        }
+
+        $drivers = $distributor->drivers()
+            ->with(['vehicle', 'latestGps'])
+            ->get()
+            ->map(function (DieselDriver $driver) use ($distributor) {
+                $activeOrder = DieselOrder::query()
+                    ->where('distributor_id', $distributor->id)
+                    ->where('assigned_driver_id', $driver->id)
+                    ->whereIn('status', [
+                        DieselOrder::STATUS_DRIVER_ASSIGNED,
+                        DieselOrder::STATUS_OUT_FOR_DELIVERY,
+                    ])
+                    ->latest('driver_assigned_at')
+                    ->first([
+                        'id',
+                        'order_number',
+                        'customer_name',
+                        'mobile_number',
+                        'delivery_address',
+                        'delivery_lat',
+                        'delivery_lng',
+                        'quantity_liters',
+                        'status',
+                        'current_driver_lat',
+                        'current_driver_lng',
+                        'gps_updated_at',
+                        'eta_minutes',
+                    ]);
+
+                $lat = $activeOrder?->current_driver_lat ?? $driver->latestGps?->latitude;
+                $lng = $activeOrder?->current_driver_lng ?? $driver->latestGps?->longitude;
+                $updatedAt = $activeOrder?->gps_updated_at ?? $driver->latestGps?->recorded_at;
+
+                return [
+                    'id' => $driver->id,
+                    'name' => $driver->name,
+                    'mobile_number' => $driver->mobile_number,
+                    'email' => $driver->email,
+                    'license_number' => $driver->license_number,
+                    'is_active' => $driver->is_active,
+                    'vehicle' => $driver->vehicle,
+                    'latitude' => $lat !== null ? (float) $lat : null,
+                    'longitude' => $lng !== null ? (float) $lng : null,
+                    'speed_kmh' => $driver->latestGps?->speed_kmh,
+                    'gps_updated_at' => $updatedAt?->toIso8601String(),
+                    'active_order' => $activeOrder,
+                ];
+            });
+
+        return response()->json([
+            'drivers' => $drivers,
+        ]);
     }
 
     public function decideOrder(Request $request, int $id): JsonResponse
@@ -367,10 +638,43 @@ class DieselDistributorController extends Controller
             $request->user()->id
         );
 
+        $driverUser = $driver->user ?: (! empty($driver->email)
+            ? User::query()->where('email', strtolower(trim($driver->email)))->first()
+            : null);
+
+        if ($driverUser) {
+            UserNotification::create([
+                'user_id' => $driverUser->id,
+                'actor_id' => $request->user()->id,
+                'type' => UserNotification::TYPE_DIESEL_DRIVER_ASSIGNED,
+                'title' => "New Diesel Delivery Assigned: {$order->order_number}",
+                'message' => "{$distributor->company_name} assigned you {$order->quantity_liters} Ltr diesel delivery to {$order->customer_name} ({$order->delivery_address}) with tanker {$vehicle->registration_number}.",
+            ]);
+        }
+
+        $targetEmail = $driver->email ?: $driverUser?->email;
+        if (! empty($targetEmail)) {
+            try {
+                Mail::to($targetEmail)->send(new DieselDriverAssignedMail(
+                    driver: $driver,
+                    distributor: $distributor,
+                    order: $order,
+                    vehicle: $vehicle,
+                ));
+            } catch (\Throwable $e) {
+                Log::warning('Failed to send diesel driver assignment email.', [
+                    'order_id' => $order->id,
+                    'driver_id' => $driver->id,
+                    'email' => $targetEmail,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
         $order->load(['assignedDriver', 'assignedVehicle', 'statusHistories', 'payment']);
 
         return response()->json([
-            'message' => 'Driver and tanker vehicle assigned.',
+            'message' => 'Driver and tanker vehicle assigned. Driver notified via bell and email.',
             'order' => $order,
         ]);
     }

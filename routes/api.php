@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AdminBookingCancellationController;
 use App\Http\Controllers\Api\AdminDieselController;
 use App\Http\Controllers\Api\AdminRideCancellationController;
+use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BookingController;
 use App\Http\Controllers\Api\DashboardController;
@@ -143,10 +144,15 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::prefix('diesel-distributor')->group(function () {
         Route::get('/dashboard', [DieselDistributorController::class, 'dashboard']);
+        Route::get('/tracking', [DieselDistributorController::class, 'liveTracking']);
         Route::post('/register', [DieselDistributorController::class, 'register']);
         Route::put('/stock-price', [DieselDistributorController::class, 'updateStockAndPrice']);
         Route::post('/vehicles', [DieselDistributorController::class, 'storeVehicle']);
+        Route::put('/vehicles/{id}', [DieselDistributorController::class, 'updateVehicle']);
+        Route::delete('/vehicles/{id}', [DieselDistributorController::class, 'deleteVehicle']);
         Route::post('/drivers', [DieselDistributorController::class, 'storeDriver']);
+        Route::put('/drivers/{id}', [DieselDistributorController::class, 'updateDriver']);
+        Route::delete('/drivers/{id}', [DieselDistributorController::class, 'deleteDriver']);
         Route::post('/orders/{id}/decision', [DieselDistributorController::class, 'decideOrder']);
         Route::post('/orders/{id}/assign-driver', [DieselDistributorController::class, 'assignDriver']);
     });
@@ -195,6 +201,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
 Route::middleware(['auth:sanctum', 'role:admin'])->prefix('admin')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'admin']);
+    Route::get('/users', [AdminUserController::class, 'index']);
+    Route::put('/users/{id}', [AdminUserController::class, 'update']);
+    Route::delete('/users/{id}', [AdminUserController::class, 'destroy']);
     Route::post('/ride-cancellations/{id}/approve', [AdminRideCancellationController::class, 'approve']);
     Route::post('/ride-cancellations/{id}/reject', [AdminRideCancellationController::class, 'reject']);
     Route::post('/booking-cancellations/{id}/approve', [AdminBookingCancellationController::class, 'approve']);

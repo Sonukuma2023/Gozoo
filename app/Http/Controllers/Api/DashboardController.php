@@ -128,11 +128,27 @@ class DashboardController extends Controller
             ->limit(15)
             ->get();
 
+        $users = User::query()
+            ->withCount(['rides', 'bookings'])
+            ->latest()
+            ->get([
+                'id',
+                'name',
+                'email',
+                'phone',
+                'role',
+                'is_active',
+                'destination_city',
+                'pickup_point',
+                'created_at',
+            ]);
+
         return response()->json([
             'user' => $request->user(),
+            'users' => $users,
             'stats' => [
-                'total_users' => User::count(),
-                'drivers' => User::whereHas('rides')->count(),
+                'total_users' => $users->count(),
+                'drivers' => User::where('role', User::ROLE_DRIVER)->orWhereHas('rides')->count(),
                 'passengers' => User::where('role', User::ROLE_PASSENGER)->count(),
                 'pending_ride_cancellations' => $pendingCancelRides->count(),
                 'pending_booking_cancellations' => $pendingBookingCancellations->count(),
