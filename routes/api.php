@@ -24,33 +24,23 @@ use App\Http\Controllers\Api\VehicleController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/test', function () {
-    $apiUrl = rtrim((string) (config('services.apisathi.url') ?: env('DL_API_URL', 'https://apisathi.in/gw/v1/driving-license-v1')), '/') . '/';
-    $apiKey = (string) (config('services.apisathi.key') ?: env('DL_API_KEY', ''));
+$var = 5;
 
-    if ($apiKey === '') {
-        return response()->json([
-            'error' => [
-                'code' => 'MISSING_API_KEY',
-                'message' => 'DL_API_KEY is not set in .env (and run php artisan config:clear).',
-            ],
-        ], 500);
+for ($i = 1; $i <= $var; $i++) {
+    for ($j = 1; $j <= $var - $i; $j++) {
+        echo "-";
     }
 
-    $ch = curl_init($apiUrl);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_POST => true,
-        CURLOPT_HTTPHEADER => [
-            'X-API-Key: ' . $apiKey,
-            'Content-Type: application/json',
-            'Idempotency-Key: ' . bin2hex(random_bytes(16)),
-        ],
-        CURLOPT_POSTFIELDS => '{"dl_number":"RJ1420190001234","dob":"15/01/1990"}',
-    ]);
-    $response = curl_exec($ch);
-    curl_close($ch);
+    // Stars
+    for ($k = 1; $k <= $i; $k++) {
+        echo "* ";
+    }
 
-    return response($response ?: '{}', 200)->header('Content-Type', 'application/json');
+    echo "<br>";
+}
+
+
+    
 });
 
 // Public Google OAuth endpoints (only auth option)
