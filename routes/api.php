@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AdminBookingCancellationController;
 use App\Http\Controllers\Api\AdminDieselController;
 use App\Http\Controllers\Api\AdminRideCancellationController;
+use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BookingController;
 use App\Http\Controllers\Api\DashboardController;
@@ -24,33 +25,23 @@ use App\Http\Controllers\Api\VehicleController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/test', function () {
-    $apiUrl = rtrim((string) (config('services.apisathi.url') ?: env('DL_API_URL', 'https://apisathi.in/gw/v1/driving-license-v1')), '/') . '/';
-    $apiKey = (string) (config('services.apisathi.key') ?: env('DL_API_KEY', ''));
+$var = 5;
 
-    if ($apiKey === '') {
-        return response()->json([
-            'error' => [
-                'code' => 'MISSING_API_KEY',
-                'message' => 'DL_API_KEY is not set in .env (and run php artisan config:clear).',
-            ],
-        ], 500);
+for ($i = 1; $i <= $var; $i++) {
+    for ($j = 1; $j <= $var - $i; $j++) {
+        echo "-";
     }
 
-    $ch = curl_init($apiUrl);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_POST => true,
-        CURLOPT_HTTPHEADER => [
-            'X-API-Key: ' . $apiKey,
-            'Content-Type: application/json',
-            'Idempotency-Key: ' . bin2hex(random_bytes(16)),
-        ],
-        CURLOPT_POSTFIELDS => '{"dl_number":"RJ1420190001234","dob":"15/01/1990"}',
-    ]);
-    $response = curl_exec($ch);
-    curl_close($ch);
+    // Stars
+    for ($k = 1; $k <= $i; $k++) {
+        echo "* ";
+    }
 
-    return response($response ?: '{}', 200)->header('Content-Type', 'application/json');
+    echo "<br>";
+}
+
+
+    
 });
 
 // Public Google OAuth endpoints (only auth option)
@@ -153,10 +144,15 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::prefix('diesel-distributor')->group(function () {
         Route::get('/dashboard', [DieselDistributorController::class, 'dashboard']);
+        Route::get('/tracking', [DieselDistributorController::class, 'liveTracking']);
         Route::post('/register', [DieselDistributorController::class, 'register']);
         Route::put('/stock-price', [DieselDistributorController::class, 'updateStockAndPrice']);
         Route::post('/vehicles', [DieselDistributorController::class, 'storeVehicle']);
+        Route::put('/vehicles/{id}', [DieselDistributorController::class, 'updateVehicle']);
+        Route::delete('/vehicles/{id}', [DieselDistributorController::class, 'deleteVehicle']);
         Route::post('/drivers', [DieselDistributorController::class, 'storeDriver']);
+        Route::put('/drivers/{id}', [DieselDistributorController::class, 'updateDriver']);
+        Route::delete('/drivers/{id}', [DieselDistributorController::class, 'deleteDriver']);
         Route::post('/orders/{id}/decision', [DieselDistributorController::class, 'decideOrder']);
         Route::post('/orders/{id}/assign-driver', [DieselDistributorController::class, 'assignDriver']);
     });
@@ -205,6 +201,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
 Route::middleware(['auth:sanctum', 'role:admin'])->prefix('admin')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'admin']);
+    Route::get('/users', [AdminUserController::class, 'index']);
+    Route::put('/users/{id}', [AdminUserController::class, 'update']);
+    Route::delete('/users/{id}', [AdminUserController::class, 'destroy']);
     Route::post('/ride-cancellations/{id}/approve', [AdminRideCancellationController::class, 'approve']);
     Route::post('/ride-cancellations/{id}/reject', [AdminRideCancellationController::class, 'reject']);
     Route::post('/booking-cancellations/{id}/approve', [AdminBookingCancellationController::class, 'approve']);

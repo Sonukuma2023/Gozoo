@@ -1,15 +1,21 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   AlertCircle,
   CheckCircle2,
   Fuel,
+  MapPin,
+  Navigation,
+  Pencil,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
   Truck,
   UserPlus,
 } from 'lucide-vue-next'
+import DieselLiveMap from '../components/DieselLiveMap.vue'
 import api from '../services/api'
 import { useAuthStore } from '../stores/auth'
 
@@ -22,6 +28,12 @@ const payments = ref([])
 const errorMessage = ref('')
 const successMessage = ref('')
 const activeTab = ref('orders')
+const editingVehicleId = ref(null)
+const editingDriverId = ref(null)
+const trackingDrivers = ref([])
+const selectedTrackedDriverId = ref(null)
+const trackingLoading = ref(false)
+let trackingPollTimer = null
 
 const regForm = reactive({
   company_name: '',
@@ -57,6 +69,7 @@ const vehicleForm = reactive({
   vehicle_type: 'Diesel Tanker Truck',
   tanker_capacity_liters: 5000,
   pesc_approval_number: '',
+  is_active: true,
 })
 
 const driverForm = reactive({
@@ -66,7 +79,12 @@ const driverForm = reactive({
   license_number: '',
   vehicle_id: '',
   profile_photo_url: '',
+  is_active: true,
 })
+
+const selectedTrackedDriver = computed(() =>
+  trackingDrivers.value.find((d) => d.id === selectedTrackedDriverId.value) || trackingDrivers.value[0] || null
+)
 
 const assignSelection = reactive({})
 
@@ -122,38 +140,145 @@ async function updateStockAndPrice() {
   }
 }
 
-async function addVehicle() {
+function resetVehicleForm() {
+  editingVehicleId.value = null
+  vehicleForm.registration_number = ''
+  vehicleForm.vehicle_type = 'Diesel Tanker Truck'
+  vehicleForm.tanker_capacity_liters = 5000
+  vehicleForm.pesc_approval_number = ''
+  vehicleForm.is_active = true
+}
+
+function startEditVehicle(veh) {
+  editingVehicleId.value = veh.id
+  vehicleForm.registration_number = veh.registration_number
+  vehicleForm.vehicle_type = veh.vehicle_type
+  vehicleForm.tanker_capacity_liters = veh.tanker_capacity_liters
+  vehicleForm.pesc_approval_number = veh.pesc_approval_number || ''
+  vehicleForm.is_active = veh.is_active !== false
+}
+
+async function saveVehicle() {
   errorMessage.value = ''
   successMessage.value = ''
   try {
-    const { data } = await api.post('/diesel-distributor/vehicles', vehicleForm)
-    successMessage.value = data.message
-    vehicleForm.registration_number = ''
-    vehicleForm.pesc_approval_number = ''
+    if (editingVehicleId.value) {
+      const { data } = await api.put(`/diesel-distributor/vehicles/${editingVehicleId.value}`, vehicleForm)
+      successMessage.value = data.message
+    } else {
+      const { data } = await api.post('/diesel-distributor/vehicles', vehicleForm)
+      successMessage.value = data.message
+    }
+    resetVehicleForm()
     await loadDashboard()
   } catch (err) {
-    errorMessage.value = err.response?.data?.message || 'Unable to add vehicle.'
+    errorMessage.value = err.response?.data?.message || 'Unable to save vehicle.'
   }
 }
 
-async function addDriver() {
+async function deleteVehicle(veh) {
+  if (!window.confirm(`Delete tanker vehicle ${veh.registration_number}?`)) return
   errorMessage.value = ''
   successMessage.value = ''
   try {
-    const { data } = await api.post('/diesel-distributor/drivers', {
-      ...driverForm,
-      vehicle_id: driverForm.vehicle_id ? Number(driverForm.vehicle_id) : null,
-    })
+    const { data } = await api.delete(`/diesel-distributor/vehicles/${veh.id}`)
     successMessage.value = data.message
-    driverForm.name = ''
-    driverForm.mobile_number = ''
-    driverForm.email = ''
-    driverForm.license_number = ''
+    if (editingVehicleId.value === veh.id) resetVehicleForm()
     await loadDashboard()
   } catch (err) {
-    errorMessage.value = err.response?.data?.message || 'Unable to add driver.'
+    errorMessage.value = err.response?.data?.message || 'Unable to delete vehicle.'
   }
 }
+
+function resetDriverForm() {
+  editingDriverId.value = null
+  driverForm.name = ''
+  driverForm.mobile_number = ''
+  driverForm.email = ''
+  driverForm.license_number = ''
+  driverForm.vehicle_id = ''
+  driverForm.profile_photo_url = ''
+  driverForm.is_active = true
+}
+
+function startEditDriver(drv) {
+  editingDriverId.value = drv.id
+  driverForm.name = drv.name
+  driverForm.mobile_number = drv.mobile_number
+  driverForm.email = drv.email || ''
+  driverForm.license_number = drv.license_number
+  driverForm.vehicle_id = drv.vehicle_id || ''
+  driverForm.profile_photo_url = drv.profile_photo_url || ''
+  driverForm.is_active = drv.is_active !== false
+}
+
+async function saveDriver() {
+  errorMessage.value = ''
+  successMessage.value = ''
+  const payload = {
+    ...driverForm,
+    vehicle_id: driverForm.vehicle_id ? Number(driverForm.vehicle_id) : null,
+  }
+  try {
+    if (editingDriverId.value) {
+      const { data } = await api.put(`/diesel-distributor/drivers/${editingDriverId.value}`, payload)
+      successMessage.value = data.message
+    } else {
+      const { data } = await api.post('/diesel-distributor/drivers', payload)
+      successMessage.value = data.message
+    }
+    resetDriverForm()
+    await loadDashboard()
+  } catch (err) {
+    errorMessage.value = err.response?.data?.message || 'Unable to save driver.'
+  }
+}
+
+async function deleteDriver(drv) {
+  if (!window.confirm(`Delete driver ${drv.name}?`)) return
+  errorMessage.value = ''
+  successMessage.value = ''
+  try {
+    const { data } = await api.delete(`/diesel-distributor/drivers/${drv.id}`)
+    successMessage.value = data.message
+    if (editingDriverId.value === drv.id) resetDriverForm()
+    await loadDashboard()
+  } catch (err) {
+    errorMessage.value = err.response?.data?.message || 'Unable to delete driver.'
+  }
+}
+
+async function loadLiveTracking() {
+  if (!distributor.value) return
+  trackingLoading.value = true
+  try {
+    const { data } = await api.get('/diesel-distributor/tracking')
+    trackingDrivers.value = data.drivers || []
+    if (!selectedTrackedDriverId.value && trackingDrivers.value.length > 0) {
+      selectedTrackedDriverId.value = trackingDrivers.value[0].id
+    }
+  } catch (err) {
+    errorMessage.value = err.response?.data?.message || 'Unable to load driver live locations.'
+  } finally {
+    trackingLoading.value = false
+  }
+}
+
+function trackDriverLive(drv) {
+  selectedTrackedDriverId.value = drv.id
+  activeTab.value = 'tracking'
+}
+
+watch(activeTab, (tab) => {
+  if (trackingPollTimer) {
+    clearInterval(trackingPollTimer)
+    trackingPollTimer = null
+  }
+  if (tab === 'tracking') {
+    loadLiveTracking()
+    trackingPollTimer = setInterval(loadLiveTracking, 10000)
+  }
+})
 
 async function decideOrder(orderId, decision) {
   errorMessage.value = ''
@@ -198,6 +323,13 @@ function ensureAssignModel(orderId) {
 }
 
 onMounted(loadDashboard)
+
+onUnmounted(() => {
+  if (trackingPollTimer) {
+    clearInterval(trackingPollTimer)
+    trackingPollTimer = null
+  }
+})
 </script>
 
 <template>
@@ -330,6 +462,7 @@ onMounted(loadDashboard)
           v-for="tab in [
             { id: 'orders', label: 'Orders & Dispatch' },
             { id: 'fleet', label: 'Drivers & Tanker Vehicles' },
+            { id: 'tracking', label: 'Live Driver Tracking' },
             { id: 'stock', label: 'Stock & Price' },
             { id: 'history', label: 'Delivery & Payment History' },
           ]"
@@ -392,36 +525,220 @@ onMounted(loadDashboard)
       </div>
 
       <!-- Fleet & Drivers Tab -->
-      <div v-if="activeTab === 'fleet'" class="grid gap-6 md:grid-cols-2">
-        <form @submit.prevent="addVehicle" class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-          <h3 class="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <Truck class="h-4 w-4 text-sky-600" /> Add Tanker Vehicle
-          </h3>
-          <input v-model="vehicleForm.registration_number" required placeholder="Registration Number (e.g. GJ01AB1234)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase" />
-          <input v-model="vehicleForm.vehicle_type" required placeholder="Vehicle Type (e.g. Diesel Tanker)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-          <input v-model.number="vehicleForm.tanker_capacity_liters" type="number" min="100" required placeholder="Tanker Capacity (Ltr)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-          <input v-model="vehicleForm.pesc_approval_number" placeholder="PESO Approval Number (Optional)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-          <button type="submit" class="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white cursor-pointer">
-            <Plus class="h-3.5 w-3.5" /> Add Vehicle
-          </button>
-        </form>
+      <div v-if="activeTab === 'fleet'" class="space-y-6">
+        <div class="grid gap-6 md:grid-cols-2">
+          <form @submit.prevent="saveVehicle" class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <Truck class="h-4 w-4 text-sky-600" />
+                {{ editingVehicleId ? 'Edit Tanker Vehicle' : 'Add Tanker Vehicle' }}
+              </h3>
+              <button v-if="editingVehicleId" type="button" @click="resetVehicleForm" class="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer">
+                Cancel Edit
+              </button>
+            </div>
+            <input v-model="vehicleForm.registration_number" required placeholder="Registration Number (e.g. GJ01AB1234)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase" />
+            <input v-model="vehicleForm.vehicle_type" required placeholder="Vehicle Type (e.g. Diesel Tanker)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <input v-model.number="vehicleForm.tanker_capacity_liters" type="number" min="100" required placeholder="Tanker Capacity (Ltr)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <input v-model="vehicleForm.pesc_approval_number" placeholder="PESO Approval Number (Optional)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <label v-if="editingVehicleId" class="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <input v-model="vehicleForm.is_active" type="checkbox" class="rounded border-slate-300" />
+              Vehicle Active for Dispatch
+            </label>
+            <button type="submit" class="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 cursor-pointer">
+              <Plus class="h-3.5 w-3.5" /> {{ editingVehicleId ? 'Update Vehicle' : 'Add Vehicle' }}
+            </button>
+          </form>
 
-        <form @submit.prevent="addDriver" class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-          <h3 class="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <UserPlus class="h-4 w-4 text-sky-600" /> Add Delivery Driver
-          </h3>
-          <input v-model="driverForm.name" required placeholder="Driver Name" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-          <input v-model="driverForm.mobile_number" required placeholder="Mobile Number" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-          <input v-model="driverForm.email" type="email" placeholder="Driver Account Email (for Driver Panel login)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-          <input v-model="driverForm.license_number" required placeholder="Driving License Number" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase" />
-          <select v-model="driverForm.vehicle_id" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
-            <option value="">Assign Default Vehicle (Optional)</option>
-            <option v-for="v in distributor.vehicles" :key="v.id" :value="v.id">{{ v.registration_number }} ({{ v.tanker_capacity_liters }} Ltr)</option>
-          </select>
-          <button type="submit" class="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white cursor-pointer">
-            <Plus class="h-3.5 w-3.5" /> Add Driver
-          </button>
-        </form>
+          <form @submit.prevent="saveDriver" class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <UserPlus class="h-4 w-4 text-sky-600" />
+                {{ editingDriverId ? 'Edit Delivery Driver' : 'Add Delivery Driver' }}
+              </h3>
+              <button v-if="editingDriverId" type="button" @click="resetDriverForm" class="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer">
+                Cancel Edit
+              </button>
+            </div>
+            <input v-model="driverForm.name" required placeholder="Driver Name" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <input v-model="driverForm.mobile_number" required placeholder="Mobile Number" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <input v-model="driverForm.email" type="email" required placeholder="Driver Email (for Driver Panel login & notifications)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <input v-model="driverForm.license_number" required placeholder="Driving License Number" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase" />
+            <select v-model="driverForm.vehicle_id" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+              <option value="">Assign Default Vehicle (Optional)</option>
+              <option v-for="v in distributor.vehicles" :key="v.id" :value="v.id">{{ v.registration_number }} ({{ v.tanker_capacity_liters }} Ltr)</option>
+            </select>
+            <label v-if="editingDriverId" class="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <input v-model="driverForm.is_active" type="checkbox" class="rounded border-slate-300" />
+              Driver Active
+            </label>
+            <button type="submit" class="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer">
+              <Plus class="h-3.5 w-3.5" /> {{ editingDriverId ? 'Update Driver' : 'Add Driver' }}
+            </button>
+          </form>
+        </div>
+
+        <!-- Registered Trucks & Drivers Lists -->
+        <div class="grid gap-6 md:grid-cols-2">
+          <!-- Tanker Vehicles List -->
+          <div class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-extrabold text-slate-900">Tanker Vehicles ({{ distributor.vehicles?.length || 0 }})</h3>
+            </div>
+            <div v-if="!distributor.vehicles || distributor.vehicles.length === 0" class="mt-3 text-xs text-slate-500">
+              No tanker vehicles added yet.
+            </div>
+            <div v-else class="mt-3 space-y-2.5">
+              <div v-for="veh in distributor.vehicles" :key="veh.id" class="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p class="font-extrabold text-slate-900">{{ veh.registration_number }}</p>
+                    <p class="text-slate-600">
+                      {{ veh.vehicle_type }} • {{ Number(veh.tanker_capacity_liters).toLocaleString() }} Ltr
+                      <span v-if="veh.pesc_approval_number"> • PESO: {{ veh.pesc_approval_number }}</span>
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span
+                      class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase"
+                      :class="veh.is_active !== false ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'"
+                    >
+                      {{ veh.is_active !== false ? 'Active' : 'Inactive' }}
+                    </span>
+                    <button type="button" @click="startEditVehicle(veh)" class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-100 cursor-pointer">
+                      <Pencil class="h-3 w-3" /> Edit
+                    </button>
+                    <button type="button" @click="deleteVehicle(veh)" class="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700 hover:bg-rose-100 cursor-pointer">
+                      <Trash2 class="h-3 w-3" /> Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Drivers List -->
+          <div class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-extrabold text-slate-900">Registered Drivers ({{ distributor.drivers?.length || 0 }})</h3>
+            </div>
+            <div v-if="!distributor.drivers || distributor.drivers.length === 0" class="mt-3 text-xs text-slate-500">
+              No drivers added yet.
+            </div>
+            <div v-else class="mt-3 space-y-2.5">
+              <div v-for="drv in distributor.drivers" :key="drv.id" class="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p class="font-extrabold text-slate-900">{{ drv.name }}</p>
+                    <p class="text-slate-600">{{ drv.mobile_number }} • {{ drv.email || 'No email' }}</p>
+                    <p class="text-slate-500">
+                      DL: {{ drv.license_number }}
+                      <span v-if="drv.vehicle"> • Tanker: <strong>{{ drv.vehicle.registration_number }}</strong></span>
+                    </p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" @click="trackDriverLive(drv)" class="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 font-bold text-white hover:bg-sky-700 cursor-pointer">
+                      <Navigation class="h-3 w-3" /> Track
+                    </button>
+                    <button type="button" @click="startEditDriver(drv)" class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-100 cursor-pointer">
+                      <Pencil class="h-3 w-3" /> Edit
+                    </button>
+                    <button type="button" @click="deleteDriver(drv)" class="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700 hover:bg-rose-100 cursor-pointer">
+                      <Trash2 class="h-3 w-3" /> Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Driver Tracking Tab -->
+      <div v-if="activeTab === 'tracking'" class="space-y-4">
+        <div class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <Navigation class="h-4 w-4 text-sky-600" /> Live Driver Location Tracking
+              </h3>
+              <p class="text-xs text-slate-500">Select any driver to inspect their real-time GPS location, speed, and active delivery route.</p>
+            </div>
+            <button type="button" @click="loadLiveTracking" class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer">
+              <RefreshCw class="h-3.5 w-3.5" :class="trackingLoading ? 'animate-spin' : ''" /> Refresh GPS
+            </button>
+          </div>
+
+          <div v-if="trackingDrivers.length === 0" class="mt-4 text-xs text-slate-500">
+            No drivers available to track yet. Add a driver in the Drivers &amp; Tanker Vehicles tab.
+          </div>
+
+          <div v-else class="mt-4 grid gap-5 lg:grid-cols-12">
+            <div class="space-y-2.5 lg:col-span-5">
+              <button
+                v-for="drv in trackingDrivers"
+                :key="drv.id"
+                type="button"
+                @click="selectedTrackedDriverId = drv.id"
+                class="w-full rounded-2xl border p-3.5 text-left text-xs transition cursor-pointer"
+                :class="selectedTrackedDriver?.id === drv.id ? 'border-sky-500 bg-sky-50 shadow-sm' : 'border-slate-200 bg-slate-50 hover:bg-white'"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-extrabold text-slate-900">{{ drv.name }}</span>
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase"
+                    :class="drv.active_order ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'"
+                  >
+                    {{ drv.active_order ? drv.active_order.status.replace(/_/g, ' ') : 'Idle' }}
+                  </span>
+                </div>
+                <p class="mt-1 text-slate-600">
+                  {{ drv.mobile_number }}
+                  <span v-if="drv.vehicle"> • {{ drv.vehicle.registration_number }}</span>
+                </p>
+                <p v-if="drv.latitude != null && drv.longitude != null" class="mt-1 flex items-center gap-1 font-semibold text-sky-700">
+                  <MapPin class="h-3 w-3 shrink-0" />
+                  {{ Number(drv.latitude).toFixed(5) }}, {{ Number(drv.longitude).toFixed(5) }}
+                  <span v-if="drv.speed_kmh != null" class="text-slate-500">({{ drv.speed_kmh }} km/h)</span>
+                </p>
+                <p v-else class="mt-1 text-slate-400">No GPS ping recorded yet</p>
+                <p v-if="drv.active_order" class="mt-1 text-[11px] text-slate-600">
+                  Order <strong>{{ drv.active_order.order_number }}</strong> → {{ drv.active_order.delivery_address }}
+                </p>
+              </button>
+            </div>
+
+            <div class="lg:col-span-7">
+              <div v-if="selectedTrackedDriver" class="space-y-3">
+                <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-extrabold text-slate-900">Tracking: {{ selectedTrackedDriver.name }}</span>
+                    <span v-if="selectedTrackedDriver.gps_updated_at" class="text-slate-500">
+                      Last ping: {{ new Date(selectedTrackedDriver.gps_updated_at).toLocaleString() }}
+                    </span>
+                  </div>
+                  <p v-if="selectedTrackedDriver.active_order" class="mt-1 text-slate-600">
+                    Active Delivery: <strong>{{ selectedTrackedDriver.active_order.order_number }}</strong> •
+                    {{ selectedTrackedDriver.active_order.customer_name }} ({{ selectedTrackedDriver.active_order.quantity_liters }} Ltr)
+                  </p>
+                </div>
+
+                <DieselLiveMap
+                  v-if="selectedTrackedDriver.latitude != null || selectedTrackedDriver.active_order?.delivery_lat != null"
+                  :driver-lat="selectedTrackedDriver.latitude"
+                  :driver-lng="selectedTrackedDriver.longitude"
+                  :delivery-lat="selectedTrackedDriver.active_order?.delivery_lat ?? null"
+                  :delivery-lng="selectedTrackedDriver.active_order?.delivery_lng ?? null"
+                  :delivery-address="selectedTrackedDriver.active_order?.delivery_address || ''"
+                  :driver-name="selectedTrackedDriver.name"
+                />
+                <div v-else class="flex h-64 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-500">
+                  Waiting for {{ selectedTrackedDriver.name }} to share live GPS from the Diesel Driver Panel.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Stock & Price Tab -->

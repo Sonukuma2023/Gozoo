@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class DieselDriver extends Model
 {
@@ -45,5 +46,15 @@ class DieselDriver extends Model
     public function orders(): HasMany
     {
         return $this->hasMany(DieselOrder::class, 'assigned_driver_id');
+    }
+
+    public function gpsTrackings(): HasMany
+    {
+        return $this->hasMany(DieselGpsTracking::class, 'driver_id');
+    }
+
+    public function latestGps(): HasOne
+    {
+        return $this->hasOne(DieselGpsTracking::class, 'driver_id')->latestOfMany('recorded_at');
     }
 }
